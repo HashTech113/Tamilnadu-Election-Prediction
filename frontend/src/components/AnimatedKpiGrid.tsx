@@ -20,6 +20,11 @@ const VALUE_STAGGER_MS = 70;
 const VALUE_HEAD_OFFSET_MS = 120;
 
 export function AnimatedKpiGrid({ cards, animateToken = "" }: AnimatedKpiGridProps) {
+  // Key each roll span on its actual content so the entrance animation only
+  // replays when the displayed text changes. Headings are identical across
+  // tabs, so they no longer re-animate on every tab switch — values still do
+  // when they actually change. `animateToken` is kept in the key so callers
+  // can still force a replay on demand.
   return (
     <section className="kpi-grid">
       {cards.map((card, i) => (
@@ -28,7 +33,7 @@ export function AnimatedKpiGrid({ cards, animateToken = "" }: AnimatedKpiGridPro
             <span className="kpi-roll-box">
               <span
                 className="kpi-roll-text"
-                key={`h-${i}-${animateToken}`}
+                key={`h-${i}-${card.heading}`}
                 style={{ ["--kpi-roll-delay" as string]: `${i * HEADING_STAGGER_MS}ms` }}
               >
                 {card.heading}

@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
-import { fetchAnalysisPredictions } from "../services/api";
+import { fetchAnalysisPredictions, getCachedAnalysisPredictions } from "../services/api";
 import {
   AnalysisMeta,
   AnalysisPredictionRow,
@@ -605,8 +605,14 @@ function ConstituencyTable({
 }
 
 export function AnalysisPanel({ analysisType }: AnalysisPanelProps) {
-  const [data, setData] = useState<AnalysisResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Hydrate synchronously from the in-memory cache so previously-visited tabs
+  // render instantly with no loading flash on switch.
+  const [data, setData] = useState<AnalysisResponse | null>(
+    () => getCachedAnalysisPredictions(analysisType) ?? null,
+  );
+  const [loading, setLoading] = useState(
+    () => !getCachedAnalysisPredictions(analysisType),
+  );
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterState>({
     district: "ALL",
@@ -658,23 +664,36 @@ export function AnalysisPanel({ analysisType }: AnalysisPanelProps) {
     setFilter({ district: "ALL", party: "ALL", query: "" });
   }, [analysisType]);
 
-  // Re-fire the middle-stage card entrance every time the analysis panel
-  // mounts (i.e. on every tab switch via `key={analysisType}` from App.tsx)
-  // and again as soon as data lands. Mirrors the Default tab so all four
-  // sections share the same entrance animation.
+  // Run the middle-stage entrance animation only on the very first reveal
+  // of this panel. Re-firing it on every tab switch makes switches feel like
+  // a 1.5s reload. Once it has played, leave the class in place so re-renders
+  // don't restart it.
+  const hasAnimatedRef = useRef(false);
   useEffect(() => {
+    if (hasAnimatedRef.current) return;
     const element = middleStageRef.current;
-    if (!element || loading || error) return;
-    element.classList.remove("animate-cards");
-    void element.offsetWidth;
+    if (!element || loading || error || !data) return;
     element.classList.add("animate-cards");
-  }, [loading, error, !!data]);
+    hasAnimatedRef.current = true;
+  }, [loading, error, data]);
 
   useEffect(() => {
+    const cached = getCachedAnalysisPredictions(analysisType);
+    if (cached) {
+      // Fast path: instant tab switch, no fetch, no loading state.
+      setData(cached);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
     const controller = new AbortController();
-    setLoading(true);
     setError(null);
-    setData(null);
+    // Note: we deliberately do NOT clear `data` here. Keeping the previous
+    // tab's render on screen while the next tab loads removes the jarring
+    // "Loading..." flash. We still flip `loading=true` so the inline pill
+    // indicator shows progress.
+    setLoading(true);
 
     fetchAnalysisPredictions(analysisType, controller.signal)
       .then((res) => {
@@ -699,13 +718,18 @@ export function AnalysisPanel({ analysisType }: AnalysisPanelProps) {
     };
   }, [analysisType]);
 
-  if (loading) {
-    return <div className="panel loading">Loading {ANALYSIS_LABELS[analysisType]}...</div>;
-  }
   if (error) {
     return <div className="error-banner">{error}</div>;
   }
-  if (!data) return null;
+  // Only render once the data we have actually belongs to the current tab.
+  // Pairing labels (which use the prop) with stale rows (from a previous tab)
+  // would be misleading. Repeat visits are instant via the in-memory cache.
+  if (!data || data.meta.analysis_type !== analysisType) {
+    if (loading) {
+      return <div className="panel loading">Loading {ANALYSIS_LABELS[analysisType]}...</div>;
+    }
+    return null;
+  }
 
   const { meta } = data;
 

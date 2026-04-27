@@ -271,26 +271,54 @@ export async function fetchPredictions(signal?: AbortSignal): Promise<Prediction
   }
 }
 
+// Per-tab in-memory cache. Once a tab's data has been fetched in this session,
+// subsequent switches resolve synchronously and avoid re-hitting the backend,
+// which is what made tab switching feel slow.
+const analysisResponseCache = new Map<AnalysisType, AnalysisResponse>();
+const analysisInflight = new Map<AnalysisType, Promise<AnalysisResponse>>();
+
+export function getCachedAnalysisPredictions(
+  analysisType: AnalysisType
+): AnalysisResponse | undefined {
+  return analysisResponseCache.get(analysisType);
+}
+
 export async function fetchAnalysisPredictions(
   analysisType: AnalysisType,
   signal?: AbortSignal
 ): Promise<AnalysisResponse> {
-  const response = await fetchWithApiFallback(
-    `/api/predictions?analysis_type=${encodeURIComponent(analysisType)}`,
-    { signal, cache: "no-store" }
-  );
-  if (!response.ok) {
-    throw new Error(
-      `Failed to load ${analysisType} analysis (${response.status} ${response.statusText}) from ${API_BASE}`
+  const cached = analysisResponseCache.get(analysisType);
+  if (cached) return cached;
+
+  const inflight = analysisInflight.get(analysisType);
+  if (inflight) return inflight;
+
+  const request = (async () => {
+    const response = await fetchWithApiFallback(
+      `/api/predictions?analysis_type=${encodeURIComponent(analysisType)}`,
+      { signal, cache: "no-store" }
     );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to load ${analysisType} analysis (${response.status} ${response.statusText}) from ${API_BASE}`
+      );
+    }
+    const body = (await response.json()) as AnalysisResponse;
+    if (!body || !Array.isArray(body.rows) || !body.meta) {
+      throw new Error(
+        `Malformed analysis response for ${analysisType}: missing rows/meta.`
+      );
+    }
+    analysisResponseCache.set(analysisType, body);
+    return body;
+  })();
+
+  analysisInflight.set(analysisType, request);
+  try {
+    return await request;
+  } finally {
+    analysisInflight.delete(analysisType);
   }
-  const body = (await response.json()) as AnalysisResponse;
-  if (!body || !Array.isArray(body.rows) || !body.meta) {
-    throw new Error(
-      `Malformed analysis response for ${analysisType}: missing rows/meta.`
-    );
-  }
-  return body;
 }
 
 export { API_BASE };

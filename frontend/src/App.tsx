@@ -7,6 +7,7 @@ import {
   API_BASE,
   EXPECTED_API_VERSION,
   EXPECTED_PREDICTIONS_SHA256,
+  fetchAnalysisPredictions,
   fetchHealth,
   fetchPredictions,
   fetchPredictionsMeta,
@@ -248,16 +249,42 @@ export function App() {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [filteredRows]);
 
-  // Re-fire the middle-stage card entrance every time the Default tab is
-  // mounted (or re-mounted after returning from an analysis tab). Forcing
-  // a reflow between class removal and re-addition restarts the CSS
-  // animations declared on `.middle-stage.animate-cards .center-card` etc.
+  // Once the Default tab data has landed, warm the cache for every analysis
+  // tab in the background so the first click on each tab is instant. The
+  // fetcher in api.ts dedupes inflight requests and persists the result, so
+  // these calls cost nothing if the tab has already been visited.
   useEffect(() => {
+    if (loading || error || rows.length === 0) return;
+    const idle = (cb: () => void) => {
+      const w = window as unknown as {
+        requestIdleCallback?: (cb: () => void) => number;
+      };
+      if (typeof w.requestIdleCallback === "function") {
+        w.requestIdleCallback(cb);
+      } else {
+        setTimeout(cb, 200);
+      }
+    };
+    idle(() => {
+      for (const t of ANALYSIS_TYPES) {
+        // Errors here are silent — the AnalysisPanel will surface them on
+        // demand if the user actually clicks the tab.
+        void fetchAnalysisPredictions(t).catch(() => undefined);
+      }
+    });
+  }, [loading, error, rows.length]);
+
+  // Run the middle-stage entrance animation only the first time the Default
+  // tab is shown after data loads. Re-firing it on every analysisType change
+  // made switching back to Default feel like a 1.5s reload.
+  const hasAnimatedDefaultRef = useRef(false);
+  useEffect(() => {
+    if (analysisType !== "default") return;
+    if (hasAnimatedDefaultRef.current) return;
     const element = middleStageRef.current;
     if (!element || loading || error) return;
-    element.classList.remove("animate-cards");
-    void element.offsetWidth;
     element.classList.add("animate-cards");
+    hasAnimatedDefaultRef.current = true;
   }, [loading, error, analysisType]);
 
   const projectedWinnerLabel =
@@ -317,7 +344,7 @@ export function App() {
             </nav>
 
             {analysisType !== "default" && (
-              <AnalysisPanel key={analysisType} analysisType={analysisType} />
+              <AnalysisPanel analysisType={analysisType} />
             )}
           </>
         )}
